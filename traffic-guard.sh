@@ -218,64 +218,109 @@ uninstall_guard() {
   echo "已卸载流量自动关机脚本与定时任务（vnstat 软件包已保留，如需卸载可运行 apt remove -y vnstat）。"
 }
 
-# 支持命令行参数快速非交互部署: -q <GB> -p <PERCENT>
+detect_plan_by_mem() {
+  local mem_mb
+  mem_mb=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 0)
+
+  if [ "$mem_mb" -lt 700 ]; then
+    DETECTED_SPEC="512 MB (\$5 套餐)"
+    DETECTED_QUOTA=1000
+  elif [ "$mem_mb" -lt 1400 ]; then
+    DETECTED_SPEC="1 GB (\$7 套餐)"
+    DETECTED_QUOTA=2000
+  elif [ "$mem_mb" -lt 2800 ]; then
+    DETECTED_SPEC="2 GB (\$12 套餐)"
+    DETECTED_QUOTA=3000
+  elif [ "$mem_mb" -lt 5500 ]; then
+    DETECTED_SPEC="4 GB (\$24 套餐)"
+    DETECTED_QUOTA=4000
+  elif [ "$mem_mb" -lt 11000 ]; then
+    DETECTED_SPEC="8 GB (\$44 套餐)"
+    DETECTED_QUOTA=5000
+  elif [ "$mem_mb" -lt 22000 ]; then
+    DETECTED_SPEC="16 GB (\$84 套餐)"
+    DETECTED_QUOTA=6000
+  else
+    DETECTED_SPEC="32 GB (\$164 套餐)"
+    DETECTED_QUOTA=7000
+  fi
+  DETECTED_MEM_MB="$mem_mb"
+}
+
+# 支持命令行参数快速非交互部署: -a (自动探测内存) 或 -q <GB> -p <PERCENT>
+CLI_AUTO=0
 CLI_QUOTA=""
 CLI_PCT="85"
-while getopts "q:p:" opt; do
+while getopts "aq:p:" opt; do
   case "$opt" in
+    a) CLI_AUTO=1 ;;
     q) CLI_QUOTA="$OPTARG" ;;
     p) CLI_PCT="$OPTARG" ;;
-    *) echo "用法: bash $0 [-q 流量GB] [-p 阈值百分比]" && exit 1 ;;
+    *) echo "用法: bash $0 [-a] [-q 流量GB] [-p 阈值百分比]" && exit 1 ;;
   esac
 done
+
+if ! [[ "$CLI_PCT" =~ ^[0-9]+$ ]] || [ "$CLI_PCT" -le 0 ] || [ "$CLI_PCT" -gt 100 ]; then
+  echo "错误: -p 必须为 1-100 的整数"
+  exit 1
+fi
+
+if [ "$CLI_AUTO" -eq 1 ]; then
+  detect_plan_by_mem
+  echo "检测到本机内存 ${DETECTED_MEM_MB} MB -> 自动匹配: ${DETECTED_SPEC}，流量上限 ${DETECTED_QUOTA} GB"
+  apply_config "$DETECTED_QUOTA" "$CLI_PCT"
+  exit 0
+fi
 
 if [ -n "$CLI_QUOTA" ]; then
   if ! [[ "$CLI_QUOTA" =~ ^[0-9]+$ ]] || [ "$CLI_QUOTA" -le 0 ]; then
     echo "错误: -q 必须为正整数 (单位 GB)"
     exit 1
   fi
-  if ! [[ "$CLI_PCT" =~ ^[0-9]+$ ]] || [ "$CLI_PCT" -le 0 ] || [ "$CLI_PCT" -gt 100 ]; then
-    echo "错误: -p 必须为 1-100 的整数"
-    exit 1
-  fi
   apply_config "$CLI_QUOTA" "$CLI_PCT"
   exit 0
 fi
+
+detect_plan_by_mem
 
 clear 2>/dev/null || true
 echo "=========================================="
 echo "  AWS Lightsail 流量自动关机安装脚本"
 echo "=========================================="
+echo "  探测内存   : ${DETECTED_MEM_MB} MB -> ${DETECTED_SPEC} (${DETECTED_QUOTA} GB)"
 if [ -f "$CONF_FILE" ]; then
   # shellcheck disable=SC1090
   source "$CONF_FILE"
-  echo "  当前配置: ${QUOTA_GB:-?} GB / 阈值 ${THRESHOLD_PERCENT:-85}%"
-  [ -f "$BYPASS_FILE" ] && echo "  当前状态: [已开启临时跳过]" || echo "  当前状态: [保护运行中]"
+  echo "  当前配置   : ${QUOTA_GB:-?} GB / 阈值 ${THRESHOLD_PERCENT:-85}%"
+  [ -f "$BYPASS_FILE" ] && echo "  当前状态   : [已开启临时跳过]" || echo "  当前状态   : [保护运行中]"
 else
-  echo "  当前状态: 未安装"
+  echo "  当前状态   : 未安装"
 fi
 echo "------------------------------------------"
 echo "  请选择你的 Lightsail 套餐 (默认 85% 关机):"
-echo "    1) \$5  套餐 -> 1000 GB (1 TB)  [850 GB 关机]"
-echo "    2) \$7  套餐 -> 2000 GB (2 TB)  [1700 GB 关机]"
-echo "    3) \$12 套餐 -> 3000 GB (3 TB)  [2550 GB 关机]"
-echo "    4) \$24 套餐 -> 4000 GB (4 TB)  [3400 GB 关机]"
-echo "    5) 自定义流量上限与百分比 (如香港/悉尼半折区)"
+echo "    1) 自动匹配当前机器 (${DETECTED_SPEC} -> ${DETECTED_QUOTA} GB) [默认/回车]"
+echo "    2) \$5  套餐 -> 1000 GB (1 TB)  [850 GB 关机]"
+echo "    3) \$7  套餐 -> 2000 GB (2 TB)  [1700 GB 关机]"
+echo "    4) \$12 套餐 -> 3000 GB (3 TB)  [2550 GB 关机]"
+echo "    5) \$24 套餐 -> 4000 GB (4 TB)  [3400 GB 关机]"
+echo "    6) 自定义流量上限与百分比 (如香港/悉尼半折区)"
 echo "------------------------------------------"
-echo "    6) 查看当前流量统计与状态"
-echo "    7) 开启/关闭 临时跳过关机 (Bypass)"
-echo "    8) 卸载流量自动关机"
+echo "    7) 查看当前流量统计与状态"
+echo "    8) 开启/关闭 临时跳过关机 (Bypass)"
+echo "    9) 卸载流量自动关机"
 echo "    0) 退出"
 echo "=========================================="
 
-read_tty "请输入选项 [0-8]: " choice
+read_tty "请输入选项 [0-9] (直接回车选 1): " choice
+choice="${choice:-1}"
 
 case "$choice" in
-  1) apply_config 1000 85 ;;
-  2) apply_config 2000 85 ;;
-  3) apply_config 3000 85 ;;
-  4) apply_config 4000 85 ;;
-  5)
+  1) apply_config "$DETECTED_QUOTA" 85 ;;
+  2) apply_config 1000 85 ;;
+  3) apply_config 2000 85 ;;
+  4) apply_config 3000 85 ;;
+  5) apply_config 4000 85 ;;
+  6)
     read_tty "请输入套餐总流量 (GB，例如香港 $5 填 500): " custom_gb
     if ! [[ "$custom_gb" =~ ^[0-9]+$ ]] || [ "$custom_gb" -le 0 ]; then
       echo "错误: 请输入正整数。"
@@ -289,9 +334,9 @@ case "$choice" in
     fi
     apply_config "$custom_gb" "$custom_pct"
     ;;
-  6) show_status ;;
-  7) toggle_bypass ;;
-  8) uninstall_guard ;;
+  7) show_status ;;
+  8) toggle_bypass ;;
+  9) uninstall_guard ;;
   0) exit 0 ;;
   *) echo "无效选项，退出。" && exit 1 ;;
 esac
